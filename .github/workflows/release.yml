@@ -30,8 +30,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $latestTag = gh release view --json tagName --jq .tagName 2>$null
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($latestTag)) {
+          $latestTag = gh release list --limit 1 --json tagName --jq '.[0].tagName'
+          if ([string]::IsNullOrWhiteSpace($latestTag)) {
             $version = [Version]"1.1.0"
           } else {
             $cleanTag = $latestTag.Trim().TrimStart('v', 'V')
