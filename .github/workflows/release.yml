@@ -1,0 +1,99 @@
+name: Build and publish update
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/WooriNoticeMonitor.cs"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: woori-notice-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select next version
+        id: version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $latestTag = gh release view --json tagName --jq .tagName 2>$null
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($latestTag)) {
+            $version = [Version]"1.1.0"
+          } else {
+            $cleanTag = $latestTag.Trim().TrimStart('v', 'V')
+            $current = [Version]$cleanTag
+            $version = [Version]::new($current.Major, $current.Minor, $current.Build + 1)
+          }
+          "version=$($version.ToString(3))" >> $env:GITHUB_OUTPUT
+
+      - name: Generate assembly version
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          $version = "${{ steps.version.outputs.version }}"
+          @"
+          using System.Reflection;
+          [assembly: AssemblyTitle("우리 공지 모니터")]
+          [assembly: AssemblyProduct("WooriNoticeMonitor")]
+          [assembly: AssemblyDescription("회사 공지 변경을 알려주는 데스크톱 모니터")]
+          [assembly: AssemblyCompany("Woori")]
+          [assembly: AssemblyVersion("$version.0")]
+          [assembly: AssemblyFileVersion("$version.0")]
+          [assembly: AssemblyInformationalVersion("$version")]
+          "@ | Set-Content -Encoding utf8 build\VersionInfo.g.cs
+
+      - name: Compile Windows application
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $compiler /nologo /target:winexe /optimize+ `
+            /out:dist\WooriNoticeMonitor.exe `
+            /reference:System.dll `
+            /reference:System.Core.dll `
+            /reference:System.Drawing.dll `
+            /reference:System.Windows.Forms.dll `
+            /reference:System.Net.Http.dll `
+            /reference:System.Web.Extensions.dll `
+            src\WooriNoticeMonitor.cs build\VersionInfo.g.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify build and create checksum
+        shell: pwsh
+        run: |
+          $expected = "${{ steps.version.outputs.version }}.0"
+          $actual = [Reflection.AssemblyName]::GetAssemblyName(
+            (Resolve-Path "dist\WooriNoticeMonitor.exe")
+          ).Version.ToString()
+          if ($actual -ne $expected) {
+            throw "Assembly version mismatch: expected $expected, got $actual"
+          }
+          $hash = (Get-FileHash dist\WooriNoticeMonitor.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  WooriNoticeMonitor.exe" | Set-Content -Encoding ascii dist\WooriNoticeMonitor.sha256
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          gh release create "v$version" `
+            dist\WooriNoticeMonitor.exe `
+            dist\WooriNoticeMonitor.sha256 `
+            --title "우리 공지 모니터 v$version" `
+            --notes "프로그램 소스 변경으로 자동 빌드된 정식 업데이트입니다." `
+            --latest
